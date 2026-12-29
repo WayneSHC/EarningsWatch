@@ -138,7 +138,7 @@ class TestLLMClientIntegration:
         assert s["total_calls"] == 1
         assert s["prompt_tokens"] == 12
         assert s["completion_tokens"] == 5
-        # gpt-5 pricing applied
+        # pricing of the active backend applied
         assert s["estimated_cost_usd"] > 0
 
     def test_fallback_records_both_failure_and_success(self, monkeypatch):

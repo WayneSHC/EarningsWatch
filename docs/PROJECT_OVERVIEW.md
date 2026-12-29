@@ -209,7 +209,7 @@ python src/agent/graph.py         # 驗證 graph 編譯成功
 | 變數 | 模型 | 取得 | 備註 |
 |---|---|---|---|
 | `GEMINI_API_KEY` | Gemini 2.5 Flash | https://aistudio.google.com/apikey | ⭐ 免費額度大，auto-detect 首選 |
-| `OPENAI_API_KEY` | GPT-5 / GPT-5-mini | https://platform.openai.com/api-keys | 付費 |
+| `OPENAI_API_KEY` | GPT-6.2 Sol / GPT-6.1 Terra | https://platform.openai.com/api-keys | 付費 |
 | `ANTHROPIC_API_KEY` | Claude Sonnet 4.6 / Haiku 4.5 | https://console.anthropic.com | 付費（2026-05 回歸）|
 | `COHERE_API_KEY` | Command R+ | https://dashboard.cohere.com | 同時用於 Rerank |
 
@@ -245,8 +245,8 @@ python src/agent/graph.py         # 驗證 graph 編譯成功
 
 ```python
 "openai": {
-    "dev":  "gpt-5.2-mini",
-    "demo": "gpt-5.2",       # ← 改這裡換主力模型
+    "dev":  "gpt-6.1-terra",
+    "demo": "gpt-6.2-sol",   # ← 改這裡換主力模型
 },
 ```
 

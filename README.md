@@ -104,6 +104,7 @@ pytest tests/ -q --ignore=tests/benchmark.py --cov=src --cov-report=term
 
 | 日期 | 主題 |
 |---|---|
+| 2026-12-29 | OpenAI 停用 gpt-5 / gpt-5-mini，換成 `gpt-6.2-sol` / `gpt-6.1-terra`；RAGAS 預設評審改為 `gpt-6-luna`；benchmark 固定單一後端，失敗即中止 |
 | 2026-05-19 | 採用 [OpenSpec](https://github.com/Fission-AI/OpenSpec) 管理規格變更；`COVERAGE_MIN_SCORE` 環境變數可調 coverage sweep 門檻（#26）|
 | 2026-05-17 | Embedder 升級為 `gemini-embedding-2`（MRL 截斷 768 維），新增 429 retry + RPM throttle（#24, #25）|
 | 2026-05-16 | BigQuery `VECTOR_SEARCH` filter pushdown，避免 BadRequest；UI 季度下拉依公司動態過濾 |
@@ -204,7 +205,7 @@ python scripts/run_ingestion.py --pdf TSMC\ 2Q24\ Transcript.pdf  # 單一檔案
 | 變數 | 必要 | 說明 |
 |---|---|---|
 | `GOOGLE_CLOUD_PROJECT` | 必填 | GCP 專案 ID（BigQuery + Vertex AI 都在這個專案下）|
-| `OPENAI_API_KEY` | 擇一 | GPT-5 / GPT-5-mini ★ 主力 |
+| `OPENAI_API_KEY` | 擇一 | GPT-6.2 Sol / GPT-6.1 Terra |
 | `GEMINI_API_KEY` | 擇一 | Gemini 3.1 Flash Lite (preview)（免費額度大）+ `gemini-embedding-2`（ingestion / query embedding）|
 | `ANTHROPIC_API_KEY` | 擇一 | Claude Sonnet 4.6 / Haiku 4.5（付費；topup 後啟用）|
 | `COHERE_API_KEY` | 擇一 | Command R+（同時用於 Rerank）|
@@ -307,7 +308,7 @@ EarningsWatch/
 | UI | Streamlit | ≥ 1.39 |
 | 向量資料庫 | BigQuery `VECTOR_SEARCH`（filter pushdown） | Serverless |
 | Embedding | Gemini `gemini-embedding-2`（MRL 截斷 768 維） | google-genai ≥ 1.0 |
-| LLM 後端 | OpenAI `gpt-5` / `gpt-5-mini`、Gemini `gemini-3.1-flash-lite`、Anthropic `claude-sonnet-4-6` / `claude-haiku-4-5`、Cohere `command-r-plus` | — |
+| LLM 後端 | OpenAI `gpt-6.2-sol` / `gpt-6.1-terra`、Gemini `gemini-3.1-flash-lite`、Anthropic `claude-sonnet-4-6` / `claude-haiku-4-5`、Cohere `command-r-plus` | — |
 | Rerank | Cohere `rerank-v3.5`（Trial key 上限 1000 calls/月，超額自動降級為向量排序） | — |
 | 規格管理 | [OpenSpec](https://github.com/Fission-AI/OpenSpec) | — |
 | 密鑰管理 | GCP Secret Manager | — |

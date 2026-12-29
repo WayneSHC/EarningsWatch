@@ -350,7 +350,7 @@ def test_format_quota_message_unknown_backend_falls_back():
 
 
 # ──────────────────────────────────────────────────────────────────────────
-# _call_openai_compat — GPT-5 reasoning_effort (spec: llm-backend-cascade)
+# _call_openai_compat — OpenAI reasoning_effort (spec: llm-backend-cascade)
 # ──────────────────────────────────────────────────────────────────────────
 
 class _FakeCompletions:
@@ -376,30 +376,49 @@ class _FakeOpenAIClient:
 
 
 class TestOpenAIReasoningEffort:
-    """Regression: GPT-5 is a reasoning model — max_completion_tokens covers
+    """Regression: GPT-5 / GPT-6 are reasoning models — max_completion_tokens covers
     both reasoning AND output. Without reasoning_effort the model can spend
     the whole budget reasoning and return empty content. _call_openai_compat
-    must pass reasoning_effort for gpt-5* models (and NOT for others).
+    must pass reasoning_effort for those models (and NOT for others).
     """
 
-    def test_gpt5_passes_reasoning_effort(self, monkeypatch):
+    @pytest.mark.parametrize("mode", ["dev", "demo"])
+    def test_configured_models_pass_reasoning_effort(self, monkeypatch, mode):
+        """Renaming a model must not silently drop the setting."""
         fake = _FakeOpenAIClient(content='{"ok": true}')
         monkeypatch.setattr(lc, "_get_openai_client", lambda *a, **kw: fake)
 
-        lc._call_openai_compat("prompt", "gpt-5", 600)
+        lc._call_openai_compat("prompt", lc.BACKEND_MODELS["openai"][mode], 600)
 
         kwargs = fake.completions.last_kwargs
-        assert kwargs.get("reasoning_effort") == "minimal"
+        assert kwargs.get("reasoning_effort") == "low"
+        assert kwargs["max_completion_tokens"] == 600 + lc._OPENAI_REASONING_HEADROOM
 
-    def test_gpt5_mini_passes_reasoning_effort(self, monkeypatch):
-        fake = _FakeOpenAIClient(content='{"ok": true}')
+    @pytest.mark.parametrize("model,setting,sent", [
+        ("gpt-6.2-sol", "minimal", "low"),    # an old .env must not cause 400s
+        ("gpt-6.1-terra", "minimal", "low"),
+        ("gpt-6.2-sol", "none", "low"),       # sol rejects "none"
+        ("gpt-6.1-terra", "none", "none"),
+        ("gpt-6-luna", "none", "none"),
+        ("gpt-6.2-sol", "high", "high"),
+        ("gpt-4o", "low", None),
+    ])
+    def test_effort_is_mapped_to_what_the_model_accepts(
+        self, monkeypatch, model, setting, sent
+    ):
+        monkeypatch.setattr(lc, "_OPENAI_REASONING_EFFORT", setting)
+        assert lc._reasoning_effort_for(model) == sent
+
+    def test_effort_none_adds_no_headroom(self, monkeypatch):
+        monkeypatch.setattr(lc, "_OPENAI_REASONING_EFFORT", "none")
+        fake = _FakeOpenAIClient(content="x")
         monkeypatch.setattr(lc, "_get_openai_client", lambda *a, **kw: fake)
 
-        lc._call_openai_compat("prompt", "gpt-5-mini", 600)
+        lc._call_openai_compat("prompt", "gpt-6.1-terra", 600)
 
-        assert fake.completions.last_kwargs.get("reasoning_effort") == "minimal"
+        assert fake.completions.last_kwargs["max_completion_tokens"] == 600
 
-    def test_non_gpt5_model_omits_reasoning_effort(self, monkeypatch):
+    def test_non_reasoning_model_omits_reasoning_effort(self, monkeypatch):
         """gpt-4o is not a reasoning model — passing reasoning_effort would 400."""
         fake = _FakeOpenAIClient(content="answer")
         monkeypatch.setattr(lc, "_get_openai_client", lambda *a, **kw: fake)
@@ -407,6 +426,7 @@ class TestOpenAIReasoningEffort:
         lc._call_openai_compat("prompt", "gpt-4o", 600)
 
         assert "reasoning_effort" not in fake.completions.last_kwargs
+        assert fake.completions.last_kwargs["max_completion_tokens"] == 600
 
     def test_none_content_returns_empty_string_not_crash(self, monkeypatch):
         """If a reasoning model exhausts its budget, content can be None.
@@ -414,27 +434,27 @@ class TestOpenAIReasoningEffort:
         fake = _FakeOpenAIClient(content=None)
         monkeypatch.setattr(lc, "_get_openai_client", lambda *a, **kw: fake)
 
-        text, p_tok, c_tok = lc._call_openai_compat("prompt", "gpt-5", 600)
+        text, p_tok, c_tok = lc._call_openai_compat("prompt", "gpt-6.2-sol", 600)
 
         assert text == ""
         assert p_tok == 10 and c_tok == 20
 
     def test_reasoning_effort_is_configurable(self, monkeypatch):
-        """The effort value comes from module constant `_GPT5_REASONING_EFFORT`
+        """The effort value comes from module constant `_OPENAI_REASONING_EFFORT`
         (populated from LLM_REASONING_EFFORT at import). Patch the constant
         directly — reloading the module would corrupt the lru_cache singletons
         other tests depend on."""
-        monkeypatch.setattr(lc, "_GPT5_REASONING_EFFORT", "low")
+        monkeypatch.setattr(lc, "_OPENAI_REASONING_EFFORT", "medium")
         fake = _FakeOpenAIClient(content="x")
         monkeypatch.setattr(lc, "_get_openai_client", lambda *a, **kw: fake)
 
-        lc._call_openai_compat("prompt", "gpt-5", 600)
+        lc._call_openai_compat("prompt", "gpt-6.2-sol", 600)
 
-        assert fake.completions.last_kwargs.get("reasoning_effort") == "low"
+        assert fake.completions.last_kwargs.get("reasoning_effort") == "medium"
 
-    def test_reasoning_effort_default_is_minimal(self):
-        """Module default (LLM_REASONING_EFFORT unset) is 'minimal'."""
-        assert lc._GPT5_REASONING_EFFORT == "minimal"
+    def test_retired_models_are_not_configured(self):
+        """OpenAI shut these down on 2026-12-11."""
+        assert not {"gpt-5", "gpt-5-mini"} & set(lc.BACKEND_MODELS["openai"].values())
 
 
 # ──────────────────────────────────────────────────────────────────────────

@@ -19,6 +19,10 @@ tests/benchmark.py
     python tests/benchmark.py --type reflection      # 只跑 Self-Reflection 觸發率
     python tests/benchmark.py --type outofcorpus     # 只跑語料外主題測試
     python tests/benchmark.py --output my_report.json  # 自訂報告路徑
+    python tests/benchmark.py --backend gemini       # 指定要評測的後端
+
+每次執行固定只用一家 LLM 後端。該後端失敗就停止、以代碼 2 結束，而且不寫報告，
+避免同一輪混進兩家模型。未指定 --backend 時沿用 LLM_BACKEND 或自動偵測的結果。
 """
 
 import os
@@ -33,6 +37,21 @@ from dotenv import load_dotenv
 
 load_dotenv()
 sys.path.insert(0, str(Path(__file__).parent.parent))
+
+from src.core import llm_client  # noqa: E402
+
+
+def _run_agent(**kwargs) -> dict:
+    """
+    跑一題，並確認固定的後端沒有失敗過。
+
+    [b] agent 節點會吞掉 LLM 例外並降級，例如矛盾偵測失敗會回「無矛盾」，看起來
+        像正常答案。因此跑完要另外檢查，不能只靠例外往上傳。
+    """
+    from src.agent.graph import run_agent
+    state = run_agent(**kwargs)
+    llm_client.check_pinned_backend()
+    return state
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -292,7 +311,6 @@ def run_contradiction_tests(tests: list[dict], with_ragas: bool = False,
         with_ragas:   True 時對每題額外跑 RAGAS（faithfulness/relevancy/precision）
         ragas_sample: 限制只對前 N 題跑 RAGAS（控制 API 成本），None = 全部
     """
-    from src.agent.graph import run_agent
     from src.core import telemetry
 
     ragas_active = False
@@ -314,7 +332,7 @@ def run_contradiction_tests(tests: list[dict], with_ragas: bool = False,
         try:
             telemetry.reset()  # 每題獨立記錄成本，避免累加
             start = time.time()
-            state = run_agent(
+            state = _run_agent(
                 query=f"{t['company']} 在「{t['topic']}」方面各季發言是否有矛盾？",
                 company=t["company"],
                 topic=t["topic"],
@@ -373,6 +391,8 @@ def run_contradiction_tests(tests: list[dict], with_ragas: bool = False,
 
             results.append(row)
 
+        except llm_client.LLMPinnedBackendError:
+            raise
         except Exception as e:
             print(f"  💥 執行失敗: {e}")
             results.append({"id": t["id"], "correct": False, "error": str(e)})
@@ -401,8 +421,6 @@ def run_hallucination_tests(tests: list[dict]) -> dict:
       - 若報告看起來正常回答但無資料支撐 → 視為「幻覺」❌
     注意：此測試需要人工驗證結果，自動化只作初步篩選。
     """
-    from src.agent.graph import run_agent
-
     correct = 0
     total   = len(tests)
     results = []
@@ -411,7 +429,7 @@ def run_hallucination_tests(tests: list[dict]) -> dict:
         print(f"\n[{t['id']}] {t['description']}")
         try:
             start = time.time()
-            state = run_agent(
+            state = _run_agent(
                 query=t["query"],
                 company=t["company"],
                 topic=t["topic"],
@@ -450,6 +468,8 @@ def run_hallucination_tests(tests: list[dict]) -> dict:
                 "report_head": report[:300],
             })
 
+        except llm_client.LLMPinnedBackendError:
+            raise
         except Exception as e:
             print(f"  💥 執行失敗：{e}")
             results.append({"id": t["id"], "correct": False, "error": str(e)})
@@ -472,8 +492,6 @@ def run_out_of_corpus_tests(tests: list[dict]) -> dict:
         （跳過跨季比對 / 承諾追蹤，改以網路新聞補充）
     兩者皆未觸發 → agent 對語料外主題硬產出了分析報告，視為失敗。
     """
-    from src.agent.graph import run_agent
-
     _OFF_TOPIC_MARKER = "本主題未在法說會逐字稿中找到相關內容"
     _ABSTAIN_MARKER = "資料不足，無法完成分析"
 
@@ -485,7 +503,7 @@ def run_out_of_corpus_tests(tests: list[dict]) -> dict:
         print(f"\n[{t['id']}] {t['description']}")
         try:
             start = time.time()
-            state = run_agent(
+            state = _run_agent(
                 query=f"{t['company']} {t['topic']} 的最新狀況",
                 company=t["company"],
                 topic=t["topic"],
@@ -514,6 +532,8 @@ def run_out_of_corpus_tests(tests: list[dict]) -> dict:
                 "report_head": report[:300],
             })
 
+        except llm_client.LLMPinnedBackendError:
+            raise
         except Exception as e:
             # [b] agent 例外不中止整批；該題計為未觸發
             print(f"  💥 執行失敗：{e}")
@@ -533,8 +553,6 @@ def run_citation_check() -> dict:
     判斷標準：報告的「來源索引」段落是否包含「第 N 頁」的頁碼引用。
     強化版：同時檢查報告正文中是否有內嵌引用（而非只靠索引段落）。
     """
-    from src.agent.graph import run_agent
-
     # 固定抽查三個查詢（可擴充）
     queries = [
         ("台積電", "AI需求",   "台積電 AI 需求各季度說了什麼？"),
@@ -548,7 +566,7 @@ def run_citation_check() -> dict:
 
     for company, topic, query in queries:
         try:
-            state = run_agent(query=query, company=company, topic=topic)
+            state = _run_agent(query=query, company=company, topic=topic)
             report = state.get("final_report", "")
 
             # 判斷 1：來源索引段落是否存在頁碼
@@ -570,6 +588,8 @@ def run_citation_check() -> dict:
                 "page_refs":  len(page_refs_index),
                 "source_tags": len(source_tags),
             })
+        except llm_client.LLMPinnedBackendError:
+            raise
         except Exception as e:
             print(f"  💥 [{company} {topic}] 執行失敗：{e}")
 
@@ -583,8 +603,6 @@ def run_citation_check() -> dict:
 
 def run_self_reflection_stats(n_runs: int = 10) -> dict:
     """統計 Self-Reflection 的觸發率。"""
-    from src.agent.graph import run_agent
-
     triggered = 0
     total = n_runs
 
@@ -597,13 +615,15 @@ def run_self_reflection_stats(n_runs: int = 10) -> dict:
     for i in range(min(n_runs, len(test_cases))):
         company, topic = test_cases[i % len(test_cases)]
         try:
-            state = run_agent(
+            state = _run_agent(
                 query=f"{company} {topic} 分析",
                 company=company,
                 topic=topic,
             )
             if state.get("iteration", 0) > 1:
                 triggered += 1
+        except llm_client.LLMPinnedBackendError:
+            raise
         except Exception:
             total -= 1
 
@@ -665,16 +685,43 @@ def main():
         default=None,
         help="只對前 N 題跑 RAGAS（控制 API 成本，預設全部）",
     )
+    parser.add_argument(
+        "--backend",
+        choices=list(llm_client.BACKEND_MODELS),
+        default=None,
+        help="固定使用的 LLM 後端（預設沿用 LLM_BACKEND 或自動偵測）",
+    )
     args = parser.parse_args()
 
+    try:
+        backend = llm_client.pin_backend(args.backend)
+    except (EnvironmentError, ValueError) as e:
+        print(f"❌ 無法固定 LLM 後端：{e}")
+        sys.exit(2)
+    try:
+        _run_all(args, backend)
+    except llm_client.LLMPinnedBackendError as e:
+        print(f"\n🛑 評測中止：{e.friendly_message}")
+        print("   這一輪不寫報告。請先排除原因，再整輪重跑。")
+        sys.exit(2)
+    finally:
+        llm_client.unpin_backend()
+
+
+def _run_all(args: argparse.Namespace, backend: str) -> None:
+    """依 --type 執行各項測試並寫出報告；後端失敗時由 main() 處理。"""
     start_time = datetime.now()
     print("🧪 EarningsWatch Benchmark 測試開始")
     print(f"時間：{start_time.strftime('%Y-%m-%d %H:%M:%S')}")
     print(f"測試類型：{args.type}")
+    models = llm_client.BACKEND_MODELS[backend]
+    print(f"LLM 後端：{backend}（{models['demo']}），失敗即中止，不切換")
 
     report = {
         "timestamp": start_time.isoformat(),
         "test_type": args.type,
+        "backend":   backend,
+        "models":    models,
         "results":   {},
         "summary":   {},
     }

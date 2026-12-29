@@ -182,7 +182,7 @@ EarningsWatch/
 
 | 後端 | Demo (主力) | Dev (高頻) |
 |---|---|---|
-| OpenAI ★ | gpt-5 | gpt-5-mini |
+| OpenAI | gpt-6.2-sol | gpt-6.1-terra |
 | Gemini | gemini-2.5-flash | gemini-2.5-flash |
 | Cohere | command-r-plus-08-2024 | command-r7b-12-2024 |
 
@@ -532,7 +532,7 @@ gcloud run deploy earningswatch --image=$IMAGE --region=$REGION \
 |---|---|---|
 | `GOOGLE_CLOUD_PROJECT` | **必填** | GCP 專案 ID（BigQuery + Vertex AI）|
 | `GEMINI_API_KEY` | **擇一** ★ | Gemini 2.5 Flash（免費額度大，auto-detect 首選）|
-| `OPENAI_API_KEY` | **擇一** | GPT-5 / GPT-5-mini（付費）|
+| `OPENAI_API_KEY` | **擇一** | GPT-6.2 Sol / GPT-6.1 Terra（付費）|
 | `ANTHROPIC_API_KEY` | **擇一** | Claude Sonnet 4.6 / Haiku 4.5（付費，2026-05 回歸）|
 | `COHERE_API_KEY` | **擇一** | Command R+（同時用於 Rerank）|
 | `TAVILY_API_KEY` | 選填 | 即時新聞搜尋 |

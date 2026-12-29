@@ -243,7 +243,7 @@ def _patch_ragas(monkeypatch, fake_ragas, fake_ragas_metrics, fake_datasets):
     monkeypatch.setitem(sys.modules, "ragas.run_config", fake_run_config)
 
     fake_langchain_openai = types.ModuleType("langchain_openai")
-    fake_langchain_openai.ChatOpenAI = lambda **kwargs: object()
+    fake_langchain_openai.ChatOpenAI = lambda **kwargs: types.SimpleNamespace(**kwargs)
     monkeypatch.setitem(sys.modules, "langchain_openai", fake_langchain_openai)
 
 
@@ -359,3 +359,35 @@ class TestEvaluateQueryFull:
         out = ragas_eval.evaluate_query("Q?", "A.", contexts=["ctx"])
         assert "faithfulness" in out
         assert "answer_relevancy" not in out
+
+
+# ──────────────────────────────────────────────────────────────────────────
+# _build_judge — OpenAI judge parameters
+# ──────────────────────────────────────────────────────────────────────────
+
+class TestOpenAIJudge:
+    """GPT-6 accepts `temperature` only when reasoning_effort is "none", and
+    RAGAS always sets a temperature."""
+
+    @pytest.fixture(autouse=True)
+    def _fakes(self, monkeypatch):
+        _patch_ragas(monkeypatch, *_make_metric_modules())
+        core = types.ModuleType("langchain_core")
+        emb = types.ModuleType("langchain_core.embeddings")
+        emb.Embeddings = object
+        monkeypatch.setitem(sys.modules, "langchain_core", core)
+        monkeypatch.setitem(sys.modules, "langchain_core.embeddings", emb)
+        monkeypatch.delenv("RAGAS_JUDGE_PROVIDER", raising=False)
+        monkeypatch.delenv("RAGAS_JUDGE_MODEL", raising=False)
+
+    def test_default_judge_turns_reasoning_off(self):
+        llm, _ = ragas_eval._build_judge()
+        assert llm.model == "gpt-6-luna"
+        assert llm.reasoning_effort == "none"
+        assert llm.temperature == 0
+
+    def test_non_reasoning_judge_gets_no_effort(self, monkeypatch):
+        monkeypatch.setenv("RAGAS_JUDGE_MODEL", "gpt-4.1")
+        llm, _ = ragas_eval._build_judge()
+        assert llm.model == "gpt-4.1"
+        assert not hasattr(llm, "reasoning_effort")
