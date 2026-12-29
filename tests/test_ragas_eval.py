@@ -9,6 +9,7 @@ Don't actually call ragas (heavy + costs money). Only tests:
   - evaluate_query() gracefully returns {} when contexts empty / no API key
   - evaluate_query() full evaluation path (ragas mocked via sys.modules)
 """
+import os
 import sys
 import types
 
@@ -391,3 +392,56 @@ class TestOpenAIJudge:
         llm, _ = ragas_eval._build_judge()
         assert llm.model == "gpt-4.1"
         assert not hasattr(llm, "reasoning_effort")
+
+    def test_anthropic_judge_uses_project_secret(self, monkeypatch):
+        fake = types.ModuleType("langchain_anthropic")
+        fake.ChatAnthropic = lambda **kwargs: types.SimpleNamespace(**kwargs)
+        monkeypatch.setitem(sys.modules, "langchain_anthropic", fake)
+        monkeypatch.setattr("src.core.secrets.get_secret", lambda name: f"secret-{name}")
+        monkeypatch.setenv("RAGAS_JUDGE_PROVIDER", "anthropic")
+
+        llm, _ = ragas_eval._build_judge()
+
+        assert llm.model == "claude-sonnet-4-6"
+        assert llm.api_key == "secret-ANTHROPIC_API_KEY"
+
+    def test_embeddings_reuse_the_project_embedder(self, monkeypatch):
+        fake = types.ModuleType("src.ingestion.embedder")
+        fake.embed_query_texts = lambda texts: [[float(len(t))] for t in texts]
+        monkeypatch.setitem(sys.modules, "src.ingestion.embedder", fake)
+
+        _, embeddings = ragas_eval._build_judge()
+
+        assert embeddings.embed_documents(["a", "bb"]) == [[1.0], [2.0]]
+        assert embeddings.embed_query("ccc") == [3.0]
+
+
+class TestEnsureOpenAIKey:
+    """A comment left in .env ("# → Secret Manager") must not be used as a key."""
+
+    def test_usable_env_key_is_kept(self, monkeypatch):
+        monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+        assert ragas_eval._ensure_openai_key() is True
+
+    @pytest.mark.parametrize("placeholder", ["", "# managed elsewhere", "→ Secret Manager"])
+    def test_placeholder_is_replaced_from_secret_manager(self, monkeypatch, placeholder):
+        monkeypatch.setenv("OPENAI_API_KEY", placeholder)
+        monkeypatch.setattr("src.core.secrets.get_secret", lambda name: "real-key")
+        assert ragas_eval._ensure_openai_key() is True
+        assert os.environ["OPENAI_API_KEY"] == "real-key"
+
+    def test_no_usable_key_anywhere(self, monkeypatch):
+        def unavailable(name):
+            raise RuntimeError("secret manager down")
+        monkeypatch.setenv("OPENAI_API_KEY", "# managed elsewhere")
+        monkeypatch.setattr("src.core.secrets.get_secret", unavailable)
+        assert ragas_eval._ensure_openai_key() is False
+
+
+class TestEnvInt:
+    @pytest.mark.parametrize("raw,expected", [
+        ("", 30), ("12", 12), ("abc", 30), ("0", 30), ("-5", 30),
+    ])
+    def test_invalid_values_fall_back_to_default(self, monkeypatch, raw, expected):
+        monkeypatch.setenv("RAGAS_MAX_CONTEXTS", raw)
+        assert ragas_eval._env_int("RAGAS_MAX_CONTEXTS", 30) == expected
