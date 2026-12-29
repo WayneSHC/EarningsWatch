@@ -6,7 +6,7 @@
 # ══════════════════════════════════════════════════════════════════════════════
 
 # ── LLM 後端（已移除無 API Key 的 groq；anthropic 2026-05 回歸）──────────────────
-openai>=1.50.0                    # GPT-5 / GPT-5-mini ★ 主力
+openai>=1.50.0                    # GPT-6.2 Sol / GPT-6.1 Terra（付費備援）
 anthropic>=0.39.0                 # Claude Sonnet 4.6 / Haiku 4.5（付費；topup 後啟用）
 google-genai>=1.0.0               # Gemini 2.5 Flash（新版 SDK：from google import genai）
 cohere>=5.0.0                     # Command R+（同時用於 Rerank）

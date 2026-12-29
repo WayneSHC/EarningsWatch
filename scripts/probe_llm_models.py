@@ -21,6 +21,7 @@ scripts/probe_llm_models.py
 歷史：
   2026-05-08 寫於 BACKEND_MODELS 從 `gpt-5o` / `gemini-3.0-flash` 校正回
   `gpt-5` / `gemini-2.5-flash` 之後（commit 992f77a）。下次再出現 404 直接重跑此腳本。
+  2026-12-29 OpenAI 停用 gpt-5 / gpt-5-mini，換成 `gpt-6.2-sol` / `gpt-6.1-terra`。
 """
 
 from __future__ import annotations
@@ -38,7 +39,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from src.core.llm_client import BACKEND_MODELS, _KEY_ENV  # noqa: E402
+from src.core.llm_client import BACKEND_MODELS, _KEY_ENV, _call_openai_compat  # noqa: E402
 
 
 # ── 輸出格式工具 ──────────────────────────────────────────────────────────────
@@ -78,12 +79,8 @@ def probe_openai() -> None:
     for mode, model in BACKEND_MODELS["openai"].items():
         in_cat = "✓" if (not catalog or model in catalog) else "✗"
         try:
-            resp = client.chat.completions.create(
-                model=model,
-                messages=[{"role": "user", "content": "ping"}],
-                max_completion_tokens=5,
-            )
-            tok = int(getattr(resp.usage, "completion_tokens", 0) or 0) if resp.usage else 0
+            # 走正式呼叫路徑，連 reasoning_effort 等參數一起驗證
+            _, _, tok = _call_openai_compat("ping", model, 5)
             print(f"  {_pad(mode, 6)} {_pad(model, 28)} catalog={in_cat}  OK   ({tok} tok)")
         except Exception as e:
             print(f"  {_pad(mode, 6)} {_pad(model, 28)} catalog={in_cat}  FAIL — {_short_err(e)}")

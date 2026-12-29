@@ -103,8 +103,11 @@ def _build_judge():
     只會把 403 記成「該題評分失敗」→ 回填 NaN，不會中止流程；表面上像是模型
     表現差，實際上一次評分都沒發生。因此這裡明確指定可用的模型：
 
-      - 評審 LLM：`RAGAS_JUDGE_MODEL`（預設 gpt-4.1）。本帳號無 gpt-4o 系列，
-        gpt-4.1 是同級距且非 reasoning 的通用模型，最接近 RAGAS prompt 的調校前提。
+      - 評審 LLM：`RAGAS_JUDGE_MODEL`（預設 gpt-6-luna）。原預設 gpt-4.1 將於
+        2027-01-14 停用，gpt-6-luna 是 OpenAI 官方建議的替代。RAGAS 會自行設定
+        temperature，而 GPT-6 只有在 reasoning_effort="none" 時才收 temperature，
+        所以對支援 "none" 的型號一併帶上，也最接近 gpt-4.1 不推理的行為。
+        換評審等於換量尺：不同評審的分數不可互相比較。
       - Embedding：沿用本專案既有的 Vertex `gemini-embedding-2`（answer_relevancy
         需要 embedding 算語意相似度）。注意它只用於「原問題 ↔ 反推問題」的相似度，
         不參與檢索評分，所以不會造成用自己的檢索器評自己的檢索結果。
@@ -118,11 +121,11 @@ def _build_judge():
     provider = (os.getenv("RAGAS_JUDGE_PROVIDER", "openai").strip().lower()
                 or "openai")
     _DEFAULT_MODEL = {
-        "openai":    "gpt-4.1",
+        "openai":    "gpt-6-luna",
         "anthropic": "claude-sonnet-4-6",
     }
     judge_model = (os.getenv("RAGAS_JUDGE_MODEL", "").strip()
-                   or _DEFAULT_MODEL.get(provider, "gpt-4.1"))
+                   or _DEFAULT_MODEL.get(provider, "gpt-6-luna"))
 
     class _ProjectEmbeddings(Embeddings):
         """把本專案的 embed_query_texts 包成 LangChain Embeddings 介面。"""
@@ -146,7 +149,11 @@ def _build_judge():
         )
     else:
         from langchain_openai import ChatOpenAI
-        chat_model = ChatOpenAI(model=judge_model, temperature=0)
+        from src.core.llm_client import _OPENAI_ACCEPTS_NONE_EFFORT
+        judge_kwargs: dict[str, Any] = {"model": judge_model, "temperature": 0}
+        if judge_model.startswith(_OPENAI_ACCEPTS_NONE_EFFORT):
+            judge_kwargs["reasoning_effort"] = "none"
+        chat_model = ChatOpenAI(**judge_kwargs)
 
     llm = LangchainLLMWrapper(chat_model)
     embeddings = LangchainEmbeddingsWrapper(_ProjectEmbeddings())

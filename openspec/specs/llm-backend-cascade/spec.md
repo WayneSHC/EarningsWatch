@@ -41,35 +41,40 @@
 
 ### Requirement: `mode` 參數 SHALL 對映 dev/demo 模型
 
-`get_model_name(mode)` 與 `chat(..., mode=...)` MUST 依 `mode` 從 `BACKEND_MODELS[backend][mode]` 取出對應模型 ID。支援 `mode in {"dev", "demo"}`；`"demo"` 對映付費 / 高品質模型（例如 `gpt-5`、`claude-sonnet-4-6`），`"dev"` 對映便宜 / 高頻模型（例如 `gpt-5-mini`、`claude-haiku-4-5-20251001`）。`chat()` 預設 `mode="demo"`。
+`get_model_name(mode)` 與 `chat(..., mode=...)` MUST 依 `mode` 從 `BACKEND_MODELS[backend][mode]` 取出對應模型 ID。支援 `mode in {"dev", "demo"}`；`"demo"` 對映付費 / 高品質模型（例如 `gpt-6.2-sol`、`claude-sonnet-4-6`），`"dev"` 對映便宜 / 高頻模型（例如 `gpt-6.1-terra`、`claude-haiku-4-5-20251001`）。`chat()` 預設 `mode="demo"`。
 
-#### Scenario: demo 模式取得 GPT-5
+#### Scenario: demo 模式取得 GPT-6.2 Sol
 - **GIVEN** 後端為 `openai`
 - **WHEN** `get_model_name("demo")` 被呼叫
-- **THEN** 回傳 `"gpt-5"`
+- **THEN** 回傳 `"gpt-6.2-sol"`
 
 #### Scenario: dev 模式取得 Haiku
 - **GIVEN** 後端為 `anthropic`
 - **WHEN** `get_model_name("dev")` 被呼叫
 - **THEN** 回傳 `"claude-haiku-4-5-20251001"`
 
-### Requirement: GPT-5 系列呼叫 MUST 帶 `reasoning_effort` 避免空回應
+### Requirement: OpenAI reasoning 模型呼叫 MUST 帶 `reasoning_effort` 避免空回應
 
-`_call_openai_compat` MUST 對 model 名稱以 `gpt-5` 開頭的呼叫加上 `reasoning_effort` 參數。預設值為 `"minimal"`，可由環境變數 `LLM_REASONING_EFFORT` 覆寫。非 `gpt-5` 開頭的 OpenAI 模型（如 `gpt-4o`）MUST 不帶此參數（非 reasoning 模型，傳入會被 API 以 400 拒絕）。
+`_call_openai_compat` MUST 對 model 名稱以 `gpt-5` 或 `gpt-6` 開頭的呼叫加上 `reasoning_effort` 參數。預設值為 `"low"`，可由環境變數 `LLM_REASONING_EFFORT` 覆寫。對 `gpt-6` 系列，`"minimal"` MUST 改送 `"low"`；不接受 `"none"` 的型號（如 `gpt-6.2-sol`）收到 `"none"` 時同樣改送 `"low"`。除非強度為 `"none"`，token 上限 MUST 另加 `LLM_REASONING_HEADROOM_TOKENS`（預設 2000）。其他 OpenAI 模型（如 `gpt-4o`）MUST 不帶此參數（非 reasoning 模型，傳入會被 API 以 400 拒絕）。
 
-原因：GPT-5 系列為 reasoning 模型，`max_completion_tokens` 同時涵蓋「推理 token」與「輸出 token」。在預設 `reasoning_effort`（medium）下，稍微複雜的 prompt 會把整個 token 預算耗在推理上、輸出 0 token，`message.content` 變為空字串或 `None`，使下游（如 `contradiction.batch_detect`）只能走 `_extract_json` 降級路徑、形同失效。`"minimal"` 確保預算留給實際輸出。
+原因：GPT-5 / GPT-6 系列為 reasoning 模型，`max_completion_tokens` 同時涵蓋「推理 token」與「輸出 token」。在預設 `reasoning_effort`（medium）下，稍微複雜的 prompt 會把整個 token 預算耗在推理上、輸出 0 token，`message.content` 變為空字串或 `None`，使下游（如 `contradiction.batch_detect`）只能走 `_extract_json` 降級路徑、形同失效。較低的推理強度加上額外額度，讓預算留得到實際輸出。
 
 `_call_openai_compat` MUST 在 `message.content` 為 `None` 時回傳空字串（`(content or "").strip()`），不 raise `AttributeError`。
 
-#### Scenario: gpt-5 帶 reasoning_effort
-- **WHEN** `_call_openai_compat("...", "gpt-5", 600)` 被呼叫
-- **THEN** 送進 OpenAI SDK 的 kwargs 含 `reasoning_effort == "minimal"`（或 `LLM_REASONING_EFFORT` 指定值）
+#### Scenario: gpt-6.2-sol 帶 reasoning_effort
+- **WHEN** `_call_openai_compat("...", "gpt-6.2-sol", 600)` 被呼叫
+- **THEN** 送進 OpenAI SDK 的 kwargs 含 `reasoning_effort == "low"`（或 `LLM_REASONING_EFFORT` 指定值）
 
-#### Scenario: gpt-5-mini 也帶 reasoning_effort
-- **WHEN** `_call_openai_compat("...", "gpt-5-mini", 600)` 被呼叫
+#### Scenario: gpt-6.1-terra 也帶 reasoning_effort
+- **WHEN** `_call_openai_compat("...", "gpt-6.1-terra", 600)` 被呼叫
 - **THEN** kwargs 含 `reasoning_effort`
 
-#### Scenario: 非 gpt-5 模型不帶 reasoning_effort
+#### Scenario: 舊設定 minimal 改送 low
+- **GIVEN** `LLM_REASONING_EFFORT=minimal`
+- **WHEN** `_call_openai_compat("...", "gpt-6.2-sol", 600)` 被呼叫
+- **THEN** kwargs 含 `reasoning_effort == "low"`
+
+#### Scenario: 非 reasoning 模型不帶 reasoning_effort
 - **WHEN** `_call_openai_compat("...", "gpt-4o", 600)` 被呼叫
 - **THEN** kwargs 不含 `reasoning_effort` 鍵
 
@@ -79,9 +84,9 @@
 - **THEN** 回傳的 text 為 `""`，不 raise
 
 #### Scenario: 環境變數覆寫 reasoning effort
-- **GIVEN** `LLM_REASONING_EFFORT=low`
-- **WHEN** 模組重新載入並呼叫 `_call_openai_compat("...", "gpt-5", 600)`
-- **THEN** kwargs 含 `reasoning_effort == "low"`
+- **GIVEN** `LLM_REASONING_EFFORT=medium`
+- **WHEN** 模組重新載入並呼叫 `_call_openai_compat("...", "gpt-6.2-sol", 600)`
+- **THEN** kwargs 含 `reasoning_effort == "medium"`
 
 ### Requirement: `chat()` MUST 在 quota / 認證 / 模型錯誤時跨後端 fallback
 
@@ -91,7 +96,7 @@
 - **GIVEN** 主後端為 `openai`，呼叫時 raise `Exception("429 Too Many Requests")`
 - **AND** `GEMINI_API_KEY` 也有效
 - **WHEN** `chat("hi")` 被呼叫
-- **THEN** stdout 含 `OpenAI (GPT-5)` + `速率限制` 字樣
+- **THEN** stdout 含 `OpenAI (GPT-6.2 Sol)` + `速率限制` 字樣
 - **AND** 函數呼叫 `gemini` 後端並回傳其結果（若成功）
 
 #### Scenario: Quota markers 優先於裸 429 分類
@@ -108,6 +113,15 @@
 - **GIVEN** SDK raise `"401 Unauthorized"`
 - **WHEN** `_format_quota_message("openai", msg)` 被呼叫
 - **THEN** 回傳訊息含 `API Key 失效或權限不足`
+
+### Requirement: 固定後端時 `chat()` MUST 不跨後端 fallback
+
+以 `pin_backend()` 固定後端後，`chat()` MUST 只呼叫該後端；失敗時 MUST raise `LLMPinnedBackendError`，並記住第一次失敗，使後續 `chat()` 不再呼叫 API 就 raise。`check_pinned_backend()` MUST raise 該失敗，讓評測程式能發現被 agent 節點吞掉的例外。`unpin_backend()` MUST 恢復 fallback。
+
+#### Scenario: 固定的後端失敗時不切換
+- **GIVEN** `pin_backend("gemini")`，且 `OPENAI_API_KEY` 有效
+- **WHEN** gemini 回 429
+- **THEN** `chat("hi")` raise `LLMPinnedBackendError`，且沒有呼叫 openai
 
 ### Requirement: 暫時性網路錯誤 MUST 走同後端重試
 

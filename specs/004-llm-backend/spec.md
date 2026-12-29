@@ -22,7 +22,7 @@ Every part of the system calls one function — `chat(prompt, max_tokens, mode)`
 
 1. **Given** `LLM_BACKEND=gemini` is set and the Gemini key is present, **When** `chat()` is called, **Then** Gemini is selected.
 2. **Given** no `LLM_BACKEND` is set, **When** `chat()` is called, **Then** the first backend in the auto-detect order (`gemini → openai → anthropic → cohere`) that has a valid API key is selected.
-3. **Given** `mode="dev"`, **When** `chat()` is called on the OpenAI backend, **Then** `gpt-5-mini` is used (not the demo model `gpt-5`).
+3. **Given** `mode="dev"`, **When** `chat()` is called on the OpenAI backend, **Then** `gpt-6.1-terra` is used (not the demo model `gpt-6.2-sol`).
 4. **Given** the prompt is empty or whitespace-only, **When** `chat()` is called, **Then** it raises `ValueError` before any LLM call.
 
 ---
@@ -134,7 +134,7 @@ The Streamlit UI exposes the available backends via `available_backends()` and l
 - **OpenAI parameter compat** — `_call_openai_compat` tries `max_completion_tokens` first; falls back to `max_tokens` on TypeError or specific API error messages, handling both legacy and new model API shapes.
 - **Cohere usage shape variants** — `_call_cohere` reads `meta.tokens.input_tokens` OR `meta.billed_units.input` to handle SDK version drift.
 - **Hung backend** — `_dispatch_with_timeout` enforces the per-call timeout via a future; the call surfaces as `TimeoutError`, classified as transient → retry → cascade.
-- **Reasoning-token starvation (GPT-5)** — reasoning models spend `max_completion_tokens` on both reasoning and output; at the default `reasoning_effort` a moderately complex prompt can exhaust the budget on reasoning and return an empty string (`finish_reason="length"`), which downstream `_extract_json` can only degrade on. Mitigated by `reasoning_effort="minimal"` (FR-031) — this project's prompts are structured JSON extraction/classification, which needs output budget, not deliberation.
+- **Reasoning-token starvation (GPT-5 / GPT-6)** — reasoning models spend `max_completion_tokens` on both reasoning and output; at the default `reasoning_effort` a moderately complex prompt can exhaust the budget on reasoning and return an empty string (`finish_reason="length"`), which downstream `_extract_json` can only degrade on. Mitigated by `reasoning_effort="low"` plus extra token headroom (FR-031) — this project's prompts are structured JSON extraction/classification, which needs output budget, not deliberation.
 
 ## Requirements *(mandatory)*
 
@@ -191,7 +191,8 @@ The Streamlit UI exposes the available backends via `available_backends()` and l
 - **FR-026**: Every `_call_<backend>` MUST return `(text, prompt_tokens, completion_tokens)`. If the SDK does not expose usage metadata, the tuple's token counts MUST be 0 (recorded, not blocked).
 - **FR-027**: `_call_openai_compat` MUST try `max_completion_tokens` first and fall back to `max_tokens` on TypeError or message-pattern API errors — handling both legacy and new OpenAI model API shapes.
 - **FR-028**: `_call_cohere` MUST read usage from either `meta.tokens.*` (newer SDK) or `meta.billed_units.*` (older SDK).
-- **FR-031**: For `gpt-5*` models, `_call_openai_compat` MUST pass `reasoning_effort` (default `"minimal"`, overridable via `LLM_REASONING_EFFORT`) so reasoning tokens cannot consume the entire `max_completion_tokens` budget and yield an empty `message.content`. Non-reasoning models (e.g. `gpt-4o`) MUST NOT receive the parameter — they reject it with a 400.
+- **FR-031**: For `gpt-5*` and `gpt-6*` models, `_call_openai_compat` MUST pass `reasoning_effort` (default `"low"`, overridable via `LLM_REASONING_EFFORT`) and add `LLM_REASONING_HEADROOM_TOKENS` (default 2000) to the token limit unless the effort is `"none"`, so reasoning tokens cannot consume the entire `max_completion_tokens` budget and yield an empty `message.content`. Non-reasoning models (e.g. `gpt-4o`) MUST NOT receive the parameter — they reject it with a 400. For `gpt-6*`, `"minimal"` MUST be sent as `"low"`, and so MUST `"none"` on models that do not accept it (e.g. `gpt-6.2-sol`).
+- **FR-032**: While a backend is pinned with `pin_backend()`, `chat()` MUST NOT fall back to another backend. The first failure MUST raise `LLMPinnedBackendError`, make later `chat()` calls raise without calling the API, and be raised by `check_pinned_backend()`. `unpin_backend()` restores the fallback.
 
 **Runtime backend control**
 

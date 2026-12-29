@@ -98,7 +98,7 @@ Boilerplate filtering (two layers):
 
 Single `chat(prompt, max_tokens, mode)` entrypoint. Four active backends — auto-detect order: `gemini → openai → anthropic → cohere`. `mode="dev"` uses cheaper/faster models; `mode="demo"` uses best quality.
 
-Models (2026-05): OpenAI `gpt-5` / `gpt-5-mini`, Gemini `gemini-2.5-flash`, Anthropic `claude-sonnet-4-6` / `claude-haiku-4-5-20251001`, Cohere `command-r-plus-08-2024`.
+Models (2026-05): OpenAI `gpt-6.2-sol` / `gpt-6.1-terra` (since 2026-12-29), Gemini `gemini-2.5-flash`, Anthropic `claude-sonnet-4-6` / `claude-haiku-4-5-20251001`, Cohere `command-r-plus-08-2024`.
 
 When a backend hits quota / 429 rate limit / 401-403 auth / 404 model-not-found / 503 unavailable, `chat()` prints a friendly Chinese message and falls through to the next backend. Groq is rejected with a warning.
 
@@ -139,7 +139,7 @@ GOOGLE_CLOUD_PROJECT=earningswatch-demo
 
 # At least one LLM key (active backends: gemini / openai / anthropic / cohere)
 GEMINI_API_KEY=...       # Gemini 2.5 Flash (large free tier) ★ primary
-OPENAI_API_KEY=...       # GPT-5 / GPT-5-mini
+OPENAI_API_KEY=...       # GPT-6.2 Sol / GPT-6.1 Terra
 ANTHROPIC_API_KEY=...    # Claude Sonnet 4.6 / Haiku 4.5 (paid)
 COHERE_API_KEY=...       # Command R+ (also used for Rerank)
 

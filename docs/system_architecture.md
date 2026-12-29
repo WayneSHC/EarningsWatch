@@ -114,7 +114,7 @@ PDF（data/raw_pdfs/）
 | 後端 | SDK | 使用模型（Demo / Dev） | 備註 |
 |---|---|---|---|
 | **Gemini** ★ | google-genai ≥ 1.0 | gemini-2.5-flash | 免費額度大，auto-detect 首選 |
-| **OpenAI** | openai ≥ 1.50 | gpt-5 / gpt-5-mini | 付費，2026-05-08 校正模型名 |
+| **OpenAI** | openai ≥ 1.50 | gpt-6.2-sol / gpt-6.1-terra | 付費，2026-12-29 換掉已停用的 gpt-5 系列 |
 | **Anthropic** | anthropic ≥ 0.25 | claude-sonnet-4-6 / claude-haiku-4-5 | 2026-05 回歸（top-up 後）|
 | **Cohere** | cohere ≥ 5.0 | command-r-plus-08-2024 | 同時用於 Rerank |
 
@@ -306,7 +306,7 @@ streamlit run src/ui/app.py --server.port 8501
 |---|---|---|
 | `GOOGLE_CLOUD_PROJECT` | 必要 | GCP 專案 ID（BigQuery + Vertex AI）|
 | `GEMINI_API_KEY` | 至少一個 LLM key ★ | Gemini 2.5 Flash（免費額度大，auto-detect 首選）|
-| `OPENAI_API_KEY` | 至少一個 LLM key | GPT-5 / GPT-5-mini |
+| `OPENAI_API_KEY` | 至少一個 LLM key | GPT-6.2 Sol / GPT-6.1 Terra |
 | `ANTHROPIC_API_KEY` | 至少一個 LLM key | Claude Sonnet 4.6 / Haiku 4.5（付費）|
 | `COHERE_API_KEY` | 至少一個 LLM key | Command R+（同時用於 Rerank）|
 | `LLM_BACKEND` | 選用 | 強制指定後端（gemini / openai / anthropic / cohere）|

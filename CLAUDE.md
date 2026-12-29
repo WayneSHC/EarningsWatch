@@ -121,11 +121,15 @@ Boilerplate filtering (two layers):
 
 Single `chat(prompt, max_tokens, mode)` entrypoint. Four active backends — auto-detect order: `gemini → openai → anthropic → cohere` (free Gemini first, then paid OpenAI / Claude). `mode="dev"` uses cheaper/faster models; `mode="demo"` uses best quality.
 
-Models (per `BACKEND_MODELS`): OpenAI `gpt-5` / `gpt-5-mini`, Gemini `gemini-3.1-flash-lite`, Anthropic `claude-sonnet-4-6` / `claude-haiku-4-5-20251001`, Cohere `command-r-plus-08-2024` / `command-r7b-12-2024`. Names were verified against live `models.list()` on 2026-05-08 after `gpt-5o` / `gemini-3.0-flash` returned 404. Rerank uses Cohere `rerank-v3.5`.
+Models (per `BACKEND_MODELS`): OpenAI `gpt-6.2-sol` / `gpt-6.1-terra`, Gemini `gemini-3.1-flash-lite`, Anthropic `claude-sonnet-4-6` / `claude-haiku-4-5-20251001`, Cohere `command-r-plus-08-2024` / `command-r7b-12-2024`. Names were verified against live `models.list()` on 2026-05-08 after `gpt-5o` / `gemini-3.0-flash` returned 404. Rerank uses Cohere `rerank-v3.5`.
+
+OpenAI retired `gpt-5` / `gpt-5-mini` on 2026-12-11; the replacements above follow [its deprecations page](https://developers.openai.com/api/docs/deprecations) and have **not** been checked against the live API — run `scripts/probe_llm_models.py` once an OpenAI key works. Google lists `gemini-3.1-flash-lite` (the primary model) for shutdown on 2027-05-07, replacement `gemini-3.5-flash-lite` ([page](https://ai.google.dev/gemini-api/docs/deprecations), dated 2026-10-22).
 
 ⚠️ **OpenAI is currently unusable on this account** (2026-07-26): no `gpt-4o` family access, no embedding models, and `insufficient_quota` on the key. `LLM_BACKEND=openai` in `.env` will fail over. Use `gemini` (free tier) or `anthropic` (paid, topped up).
 
-When a backend hits quota / 429 rate limit / 401-403 auth / 404 model-not-found / 503 unavailable, `chat()` prints a friendly Chinese message (e.g. `⚠️  OpenAI (GPT-5) 今日 token / 配額已用完，自動切換下一個後端…`) and falls through to the next backend. Network/timeout errors retry once on the same backend before falling through. Non-transient errors raise immediately.
+When a backend hits quota / 429 rate limit / 401-403 auth / 404 model-not-found / 503 unavailable, `chat()` prints a friendly Chinese message (e.g. `⚠️  OpenAI (GPT-6.2 Sol) 今日 token / 配額已用完，自動切換下一個後端…`) and falls through to the next backend. Network/timeout errors retry once on the same backend before falling through. Non-transient errors raise immediately.
+
+**Pinned backend (benchmarks):** `pin_backend()` turns the cross-backend fallback off so one run never mixes providers. The first failure is latched, because agent nodes swallow LLM exceptions: later `chat()` calls raise `LLMPinnedBackendError` at once, and `check_pinned_backend()` surfaces it to the caller. `tests/benchmark.py` always pins (`--backend`, else `LLM_BACKEND` / auto-detect), exits 2 on failure and writes no report.
 
 Anthropic returned in 2026-05 (after user top-up) — `LLM_BACKEND=anthropic` selects Claude Sonnet 4.6 for demo mode and Haiku 4.5 for dev. Auto-detect places it after free Gemini so paid credit is only consumed on fallback. Groq is still rejected with a warning.
 
@@ -155,7 +159,7 @@ Judge and embeddings are explicit, not RAGAS defaults:
 | Env var | Default | Purpose |
 |---|---|---|
 | `RAGAS_JUDGE_PROVIDER` | `openai` | `openai` or `anthropic` |
-| `RAGAS_JUDGE_MODEL` | `gpt-4.1` / `claude-sonnet-4-6` | judge model per provider |
+| `RAGAS_JUDGE_MODEL` | `gpt-6-luna` / `claude-sonnet-4-6` | judge model per provider; scores from different judges are not comparable |
 | `RAGAS_TIMEOUT_SEC` | `900` | per-metric timeout (RAGAS default 180s is too short) |
 | `RAGAS_MAX_CONTEXTS` | `30` | caps contexts — `context_precision` costs 1 LLM call **per context** |
 
@@ -220,7 +224,7 @@ GOOGLE_CLOUD_PROJECT=earningswatch-demo   # GCP project ID
 
 # At least one LLM key (active backends: gemini / openai / anthropic / cohere)
 GEMINI_API_KEY=...       # Gemini 2.5 Flash (large free tier) ★ primary
-OPENAI_API_KEY=...       # GPT-5 / GPT-5-mini
+OPENAI_API_KEY=...       # GPT-6.2 Sol / GPT-6.1 Terra
 ANTHROPIC_API_KEY=...    # Claude Sonnet 4.6 / Haiku 4.5 (paid)
 COHERE_API_KEY=...       # Command R+ (also used for Rerank)
 
@@ -236,7 +240,8 @@ RAGAS_JUDGE_PROVIDER=openai   # RAGAS judge: openai | anthropic
 RAGAS_JUDGE_MODEL=            # override judge model (default per provider)
 RAGAS_TIMEOUT_SEC=900         # RAGAS per-metric timeout
 RAGAS_MAX_CONTEXTS=30         # cap contexts sent to RAGAS (cost bound)
-LLM_REASONING_EFFORT=minimal  # reasoning_effort for gpt-5* models (prevents reasoning tokens starving output)
+LLM_REASONING_EFFORT=low      # reasoning_effort for gpt-5* / gpt-6* models; GPT-6 rejects "minimal", which is sent as "low"
+LLM_REASONING_HEADROOM_TOKENS=2000  # extra max_completion_tokens for reasoning, so it cannot starve the output
 ```
 
 ## PDF Ingestion Filename Conventions

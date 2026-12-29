@@ -4,7 +4,7 @@ src/core/llm_client.py
 
 支援的後端（在 .env 設定 LLM_BACKEND）：
   gemini    → Gemini 3.1 Flash Lite（preview，免費額度高）★ 主力
-  openai    → GPT-5 / GPT-5-mini（付費）
+  openai    → GPT-6.2 Sol / GPT-6.1 Terra（付費）
   anthropic → Claude Sonnet 4.6 / Haiku 4.5（付費，2026-05 回歸）
   cohere    → Command R+
 
@@ -17,6 +17,7 @@ src/core/llm_client.py
 
 import atexit
 import os
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from functools import lru_cache
@@ -62,10 +63,14 @@ _INJECTION_GUARD = (
 #     在實際 API 回 404（gpt-5o 是 typo，正確名稱無 `o` 後綴；
 #     gemini-3.0-flash 不存在，3 系列目前只有 preview 版）。
 #     經 OpenAI / Gemini models.list() API 驗證後改用以下穩定版本。
+# [b] 2026-12-29：OpenAI 於 2026-12-11 停用 gpt-5 / gpt-5-mini，依官方停用頁的
+#     建議替代換成 gpt-6.2-sol / gpt-6.1-terra。
+#     來源：https://developers.openai.com/api/docs/deprecations
+#     尚未以真實 API 驗證；有可用金鑰時先跑 scripts/probe_llm_models.py。
 BACKEND_MODELS = {
     "openai": {
-        "dev":  "gpt-5-mini",                   # GPT-5-mini — 開發 / 高頻呼叫
-        "demo": "gpt-5",                        # GPT-5 — ★ fallback 第二順位（付費）
+        "dev":  "gpt-6.1-terra",                # GPT-6.1 Terra — 開發 / 高頻呼叫
+        "demo": "gpt-6.2-sol",                  # GPT-6.2 Sol — ★ fallback 第二順位（付費）
     },
     "gemini": {
         "dev":  "gemini-3.1-flash-lite",
@@ -105,6 +110,10 @@ class LLMUnavailableError(RuntimeError):
         super().__init__(friendly_message)
         self.friendly_message = friendly_message
         self.root_cause = root_cause
+
+
+class LLMPinnedBackendError(LLMUnavailableError):
+    """[b] 已用 pin_backend() 固定後端，而該後端呼叫失敗；不會改用其他後端。"""
 
 
 def friendly_error_message(exc: BaseException) -> str:
@@ -178,7 +187,7 @@ def _detect_backend() -> str:
     raise EnvironmentError(
         "❌ 找不到任何 LLM API Key！\n"
         "請在 .env 填入以下任一個：\n"
-        "  OPENAI_API_KEY     → GPT-5 / GPT-5-mini ★ 主力推薦\n"
+        "  OPENAI_API_KEY     → GPT-6.2 Sol / GPT-6.1 Terra（付費）\n"
         "  GEMINI_API_KEY     → Gemini 3.1 Flash Lite（免費額度大）\n"
         "  ANTHROPIC_API_KEY  → Claude Sonnet 4.6 / Haiku 4.5（付費）\n"
         "  COHERE_API_KEY     → Command R+"
@@ -223,13 +232,46 @@ def _get_cohere_llm_client():
 
 # ── 各後端呼叫實作 ────────────────────────────────────────────────────────────
 
-# [b] GPT-5 系列是 reasoning 模型：`max_completion_tokens` 同時涵蓋「推理」與
+# [b] GPT-5 / GPT-6 系列是 reasoning 模型：`max_completion_tokens` 同時涵蓋「推理」與
 #     「輸出」token。若用預設 reasoning_effort（medium），稍微複雜的 prompt
 #     就會把整個 token 預算耗在推理上、輸出 0 token → message.content 變空字串
 #     （finit_reason="length"），下游 _extract_json 只能降級回傳，矛盾偵測形同失效。
-#     本專案的 prompt 多為結構化 JSON 抽取 / 分類，reasoning_effort="minimal"
-#     即足夠且能確保 token 預算留給實際輸出。可由 LLM_REASONING_EFFORT 覆寫。
-_GPT5_REASONING_EFFORT = os.getenv("LLM_REASONING_EFFORT", "minimal").strip() or "minimal"
+#     本專案的 prompt 多為結構化 JSON 抽取 / 分類，用最低的推理強度即可。
+#     可由 LLM_REASONING_EFFORT 覆寫。
+#
+# [b] 2026-12-29：預設由 "minimal" 改為 "low"。GPT-6 系列的支援清單沒有
+#     "minimal"，gpt-6.2-sol 也拒絕 "none"；OpenAI 部署檢查清單建議從 "low" 起。
+#     來源：https://developers.openai.com/api/docs/guides/deployment-checklist
+_OPENAI_REASONING_EFFORT = os.getenv("LLM_REASONING_EFFORT", "low").strip().lower() or "low"
+
+# [b] "low" 仍會花推理 token，而呼叫端的 max_tokens（150~600）只估了輸出長度。
+#     對 reasoning 模型額外加這段額度，避免推理把輸出擠成空字串。只是上限，
+#     沒用到不計費。2000 是未經實測的保守值，可用環境變數調整。
+_OPENAI_REASONING_HEADROOM = max(
+    0, safe_int_env("LLM_REASONING_HEADROOM_TOKENS", 2000, prefix="LLM")
+)
+
+_OPENAI_REASONING_PREFIXES = ("gpt-5", "gpt-6")
+# GPT-6 系列中，官方模型頁明列接受 "none" 的型號。
+_OPENAI_ACCEPTS_NONE_EFFORT = ("gpt-6.1-terra", "gpt-6-luna")
+
+
+def _reasoning_effort_for(model: str) -> str | None:
+    """
+    回傳該 OpenAI 模型要帶的 reasoning_effort；非 reasoning 模型回 None。
+
+    [b] 既有 .env 可能仍寫 LLM_REASONING_EFFORT=minimal。GPT-6 不收這個值，
+        原樣送出會每次都 400，因此改用官方建議的替代值 "low"。
+    """
+    if not model.startswith(_OPENAI_REASONING_PREFIXES):
+        return None
+    effort = _OPENAI_REASONING_EFFORT
+    if model.startswith("gpt-6"):
+        if effort == "minimal":
+            return "low"
+        if effort == "none" and not model.startswith(_OPENAI_ACCEPTS_NONE_EFFORT):
+            return "low"
+    return effort
 
 
 def _call_openai_compat(prompt: str, model: str, max_tokens: int,
@@ -238,12 +280,13 @@ def _call_openai_compat(prompt: str, model: str, max_tokens: int,
     """
     OpenAI SDK 相容介面，回傳 (text, prompt_tokens, completion_tokens)。
 
-    [b] 參數相容性：較新模型（gpt-5 / gpt-4.1 / o1 系列）改用 `max_completion_tokens`，
+    [b] 參數相容性：較新模型（gpt-6 / gpt-5 / gpt-4.1 / o1 系列）改用 `max_completion_tokens`，
         舊模型仍接受 `max_tokens`。先試新參數，失敗再退回舊參數，雙向相容。
         TypeError 通常是 SDK 層 unexpected keyword；BadRequestError 也可能是
         伺服器端說「請改用 max_completion_tokens」，兩種都重試。
 
-    [b] gpt-5* 模型額外帶 `reasoning_effort`（見 _GPT5_REASONING_EFFORT 註解），
+    [b] reasoning 模型（gpt-5* / gpt-6*）額外帶 `reasoning_effort` 並加上推理額度
+        （見 _reasoning_effort_for 與 _OPENAI_REASONING_HEADROOM），
         避免推理 token 吃光預算造成空回應。
     """
     client = _get_openai_client(api_key_env, base_url)
@@ -251,10 +294,13 @@ def _call_openai_compat(prompt: str, model: str, max_tokens: int,
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
     }
-    # [b] 僅對 gpt-5 系列加 reasoning_effort；非 reasoning 模型（gpt-4o 等）
+    # [b] 僅對 reasoning 模型加 reasoning_effort；非 reasoning 模型（gpt-4o 等）
     #     不接受此參數，加了會 400。
-    if model.startswith("gpt-5"):
-        base_kwargs["reasoning_effort"] = _GPT5_REASONING_EFFORT
+    effort = _reasoning_effort_for(model)
+    if effort is not None:
+        base_kwargs["reasoning_effort"] = effort
+        if effort != "none":
+            max_tokens += _OPENAI_REASONING_HEADROOM
     try:
         resp = client.chat.completions.create(
             max_completion_tokens=max_tokens, **base_kwargs
@@ -389,7 +435,7 @@ _QUOTA_MARKERS = (
 
 # [b] 給使用者看的中文友善訊息（不含技術細節）
 _BACKEND_LABEL = {
-    "openai": "OpenAI (GPT-5)",
+    "openai": "OpenAI (GPT-6.2 Sol)",
     "gemini": "Gemini 3.1 Flash Lite",
     "anthropic": "Anthropic Claude Sonnet 4.6",
     "cohere": "Cohere Command R+",
@@ -436,6 +482,59 @@ def _format_quota_message(backend: str, msg: str) -> str:
     return f"⚠️  {label} 呼叫失敗，切換下一個後端…"
 
 
+# ── [b] 固定後端（評測用）─────────────────────────────────────────────────────
+# 一般使用時跨後端降級是優點；評測時卻會讓同一輪混進兩家模型，分數無法比較。
+# 固定後，後端失敗就 raise，不換下一家。
+#
+# agent 各節點會把 LLM 例外吞掉並降級（例如矛盾偵測失敗會回「無矛盾」），只靠
+# raise 傳不到評測程式。因此第一次失敗會記下來：之後的 chat() 立刻 raise、不再
+# 花錢；評測程式每題跑完呼叫 check_pinned_backend() 就能發現並中止。
+_pin_lock = threading.Lock()
+_pinned_backend: str | None = None
+_pinned_failure: LLMPinnedBackendError | None = None
+
+
+def pin_backend(backend: str | None = None) -> str:
+    """固定只用一家後端（None = 目前偵測到的後端），清除先前的失敗紀錄並回傳名稱。"""
+    global _pinned_backend, _pinned_failure
+    name = (backend or _detect_backend()).strip().lower()
+    if name not in BACKEND_MODELS:
+        raise ValueError(f"未知後端：{name}")
+    if not _get_real_key(_KEY_ENV[name]):
+        raise ValueError(f"{name} 缺少有效的 {_KEY_ENV[name]}（或仍為 placeholder）")
+    with _pin_lock:
+        _pinned_backend, _pinned_failure = name, None
+    return name
+
+
+def unpin_backend() -> None:
+    """解除固定，恢復跨後端降級。"""
+    global _pinned_backend, _pinned_failure
+    with _pin_lock:
+        _pinned_backend, _pinned_failure = None, None
+
+
+def check_pinned_backend() -> None:
+    """固定後端期間若曾失敗，raise 第一次失敗的例外；否則不做事。"""
+    with _pin_lock:
+        failure = _pinned_failure
+    if failure is not None:
+        raise failure
+
+
+def _record_pinned_failure(backend: str, model: str, exc: Exception) -> LLMPinnedBackendError:
+    """記下固定後端的第一次失敗，回傳要 raise 的例外。"""
+    global _pinned_failure
+    with _pin_lock:
+        if _pinned_failure is None:
+            _pinned_failure = LLMPinnedBackendError(
+                f"已固定使用 {backend}（{model}），但呼叫失敗，未改用其他後端："
+                f"{friendly_error_message(exc)}",
+                root_cause=exc,
+            )
+        return _pinned_failure
+
+
 def chat(prompt: str, max_tokens: int = 600, mode: str = "demo") -> str:
     """
     統一 LLM 呼叫介面。
@@ -445,6 +544,7 @@ def chat(prompt: str, max_tokens: int = 600, mode: str = "demo") -> str:
     [b] 同後端重試（暫時性錯誤）
     [b] 跨後端降級：quota / token 用盡 / 認證失敗 → 自動切到下一個後端，
         並在 stdout 印出友善提示訊息（會被 Streamlit 的 logs 顯示）。
+    [b] 例外：以 pin_backend() 固定後端時不降級，失敗即 raise LLMPinnedBackendError。
     """
     if not prompt or not prompt.strip():
         raise ValueError("[LLM] prompt 不可為空字串")
@@ -452,12 +552,14 @@ def chat(prompt: str, max_tokens: int = 600, mode: str = "demo") -> str:
     guarded_prompt = (_INJECTION_GUARD + prompt) if _INJECTION_GUARD_ENABLED else prompt
 
     timeout_sec = _DEFAULT_TIMEOUT_SEC
-    primary = _detect_backend()
+    check_pinned_backend()
+    pinned = _pinned_backend
+    primary = pinned or _detect_backend()
     # [b] 用 _get_real_key 而非 os.getenv：GCP Secret Manager 啟用時，env var 為空但
     #     真正的 key 在 SM；改用 _get_real_key 才能讓 fallback 鏈正確工作。
     candidates = [primary] + [
         b for b in _AUTO_DETECT_ORDER
-        if b != primary and _get_real_key(_KEY_ENV[b])
+        if pinned is None and b != primary and _get_real_key(_KEY_ENV[b])
     ]
     last_err: Exception | None = None
 
@@ -507,6 +609,8 @@ def chat(prompt: str, max_tokens: int = 600, mode: str = "demo") -> str:
 
                 # quota / 認證 / 模型名稱錯誤 → 立刻換後端，不重試
                 if any(m.lower() in msg.lower() for m in _QUOTA_MARKERS):
+                    if pinned is not None:
+                        break
                     print(_format_quota_message(backend, msg))
                     break
 
@@ -517,6 +621,8 @@ def chat(prompt: str, max_tokens: int = 600, mode: str = "demo") -> str:
                 if is_transient:
                     if attempt < _MAX_SAME_BACKEND_RETRIES:
                         continue
+                    if pinned is not None:
+                        break
                     print(
                         f"[LLM] {_BACKEND_LABEL.get(backend, backend)} "
                         f"超時/網路錯誤，重試耗盡，切換下一後端：{msg[:100]}"
@@ -524,7 +630,14 @@ def chat(prompt: str, max_tokens: int = 600, mode: str = "demo") -> str:
                     break
 
                 # 其他非暫時性錯誤 → 直接 raise
+                if pinned is not None:
+                    break
                 raise
+
+    if pinned is not None and last_err is not None:
+        raise _record_pinned_failure(
+            pinned, BACKEND_MODELS[pinned][mode], last_err
+        ) from last_err
 
     # 所有候選都失敗 → 給 stdout 印詳細錯誤（給 dev 看），對 caller raise 簡潔例外（給 UI 看）
     if last_err is not None:
